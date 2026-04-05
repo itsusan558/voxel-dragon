@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Voxel Dragon - Pure Math</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0a0a0f;overflow:hidden;font-family:monospace;color:#fff}
+canvas{display:block}
+#info{
+  position:fixed;bottom:20px;left:50%;transform:translateX(-50%);
+  color:rgba(255,255,255,0.25);font-size:12px;pointer-events:none;text-align:center;
+}
+#controls{
+  position:fixed;top:16px;right:16px;z-index:10;display:flex;flex-direction:column;gap:8px;
+}
+#controls button{
+  background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);
+  color:rgba(255,255,255,0.7);font:12px monospace;padding:8px 16px;
+  border-radius:8px;cursor:pointer;transition:all 0.2s;text-align:left;
+}
+#controls button:hover{background:rgba(255,255,255,0.12);color:#fff}
+#title{
+  position:fixed;top:16px;left:16px;z-index:10;pointer-events:none;
+}
+#title h1{font-size:16px;font-weight:700;color:rgba(255,255,255,0.5)}
+#title p{font-size:11px;color:rgba(255,255,255,0.2);margin-top:4px}
+#voxel-count{
+  position:fixed;bottom:44px;left:50%;transform:translateX(-50%);
+  color:rgba(255,255,255,0.15);font-size:11px;pointer-events:none;
+}
+</style>
+</head>
+<body>
+<div id="title">
+  <h1>VOXEL DRAGON</h1>
+  <p>PURE MATH - No 3D models</p>
+</div>
+<div id="controls">
+  <button id="btn-explode">💥 爆散 (Click/Space)</button>
+  <button id="btn-palette">🎨 配色切替</button>
+  <button id="btn-shape">🔄 形状切替</button>
+  <button id="btn-rotate">🌀 自動回転</button>
+</div>
+<div id="voxel-count"></div>
+<div id="info">クリックで爆散 ─ マウスで近づくとボクセルが逃げる ─ ドラッグで回転</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ── シーン設定 ──
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x08080f);
+scene.fog = new THREE.FogExp2(0x08080f, 0.015);
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 200);
+camera.position.set(0, 8, 35);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.05;
+controls.autoRotate = true;
+controls.autoRotateSpeed = 1.5;
+
+// ── ライティング ──
+const ambientLight = new THREE.AmbientLight(0x404060, 0.5);
+scene.add(ambientLight);
+const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+dirLight.position.set(10, 20, 15);
+scene.add(dirLight);
+const pointLight = new THREE.PointLight(0x6366f1, 1, 50);
+pointLight.position.set(-5, 10, 5);
+scene.add(pointLight);
+
+// ── カラーパレット ──
+const PALETTES = [
+  { name: 'Dragon Fire', colors: [0xef4444, 0xf97316, 0xfbbf24, 0xf59e0b, 0xdc2626] },
+  { name: 'Ice Dragon', colors: [0x3b82f6, 0x06b6d4, 0x22d3ee, 0x67e8f9, 0x0ea5e9] },
+  { name: 'Poison', colors: [0x22c55e, 0x10b981, 0x34d399, 0x6ee7b7, 0x059669] },
+  { name: 'Shadow', colors: [0x8b5cf6, 0xa855f7, 0xc084fc, 0x7c3aed, 0x6366f1] },
+  { name: 'Gold', colors: [0xfbbf24, 0xf59e0b, 0xd97706, 0xfcd34d, 0xeab308] },
+  { name: 'Mono', colors: [0xf1f5f9, 0xcbd5e1, 0x94a3b8, 0xe2e8f0, 0x64748b] },
+];
+let paletteIdx = 0;
+
+// ── 形状定義（純粋数学） ──
+const SHAPES = ['dragon', 'phoenix', 'sphere'];
+let shapeIdx = 0;
+
+// ── ノイズ関数 ──
+function hash(x, y, z) {
+  let h = x * 374761393 + y * 668265263 + z * 1274126177;
+  h = (h ^ (h >> 13)) * 1274126177;
+  return (h ^ (h >> 16)) / 2147483647;
+}
+
+function noise3D(x, y, z) {
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+  const fx = x - ix, fy = y - iy, fz = z - iz;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const sz = fz * fz * (3 - 2 * fz);
+  const n000 = hash(ix, iy, iz), n100 = hash(ix+1, iy, iz);
+  const n010 = hash(ix, iy+1, iz), n110 = hash(ix+1, iy+1, iz);
+  const n001 = hash(ix, iy, iz+1), n101 = hash(ix+1, iy, iz+1);
+  const n011 = hash(ix, iy+1, iz+1), n111 = hash(ix+1, iy+1, iz+1);
+  return n000*(1-sx)*(1-sy)*(1-sz) + n100*sx*(1-sy)*(1-sz) +
+         n010*(1-sx)*sy*(1-sz) + n110*sx*sy*(1-sz) +
+         n001*(1-sx)*(1-sy)*sz + n101*sx*(1-sy)*sz +
+         n011*(1-sx)*sy*sz + n111*sx*sy*sz;
+}
+
+// ── SDF: ドラゴン ──
+function sdfDragon(x, y, z) {
+  // 胴体: 曲がったカプセル
+  const spineT = x * 0.15;
+  const spineY = Math.sin(spineT * 0.8) * 2 + y;
+  const spineZ = Math.cos(spineT * 0.5) * 1.5 + z;
+  const bodyRadius = 2.2 - Math.abs(x) * 0.08;
+  const bodyDist = Math.sqrt(spineY * spineY + spineZ * spineZ) - Math.max(bodyRadius, 0.5);
+
+  // 頭
+  const headX = x - 10, headY = y - 1.5, headZ = z;
+  const headDist = Math.sqrt(headX * headX + headY * headY * 1.3 + headZ * headZ) - 3;
+  // 口（突き出し）
+  const snoutX = x - 14, snoutY = y - 0.5, snoutZ = z;
+  const snoutDist = Math.sqrt(snoutX * snoutX + snoutY * snoutY * 2.5 + snoutZ * snoutZ * 2) - 1.8;
+
+  // 尻尾
+  const tailT = Math.max(0, -x - 5) * 0.3;
+  const tailY = y - Math.sin(tailT * 2) * 3;
+  const tailZ = z - Math.cos(tailT) * 2;
+  const tailRadius = Math.max(1.5 - tailT * 0.3, 0.3);
+  const tailDist = (x < -5) ? Math.sqrt(tailY * tailY + tailZ * tailZ) - tailRadius : 999;
+
+  // 翼（左右対称）
+  const wingX = x - 2;
+  const absZ = Math.abs(z);
+  const wingSpan = absZ - 3;
+  if (wingSpan > 0 && wingSpan < 10 && wingX > -4 && wingX < 6) {
+    const wingY = y - 2 - wingSpan * 0.5 + Math.sin(wingSpan * 0.5) * 2;
+    const wingThickness = 0.6 - wingSpan * 0.04;
+    if (Math.abs(wingY) < Math.max(wingThickness, 0.1) * (1 + Math.sin(wingX * 0.3) * 0.3)) {
+      const wingProfile = 3 - wingSpan * 0.2 - Math.abs(wingX - 1) * 0.3;
+      if (wingProfile > 0) return -0.5;
+    }
+  }
+
+  // 角
+  const hornBase = x - 11;
+  const hornL = Math.sqrt(hornBase * hornBase + (y - 4 - hornBase * 0.3) ** 2 + (z - 1.5) ** 2) - 0.5;
+  const hornR = Math.sqrt(hornBase * hornBase + (y - 4 - hornBase * 0.3) ** 2 + (z + 1.5) ** 2) - 0.5;
+
+  // 脚（4本）
+  const legs = [
+    [5, -3, 2.5], [5, -3, -2.5],   // 前脚
+    [-4, -3, 2.5], [-4, -3, -2.5],  // 後脚
+  ];
+  let legDist = 999;
+  for (const [lx, ly, lz] of legs) {
+    const d = Math.sqrt((x - lx) ** 2 + Math.max(0, y - ly) ** 2 * 0.3 + (z - lz) ** 2) - 1;
+    legDist = Math.min(legDist, d);
+  }
+
+  let d = Math.min(bodyDist, headDist, snoutDist, tailDist, legDist, hornL, hornR);
+
+  // ノイズでディテール追加
+  d += noise3D(x * 0.5, y * 0.5, z * 0.5) * 0.4 - 0.2;
+
+  return d;
+}
+
+// ── SDF: フェニックス ──
+function sdfPhoenix(x, y, z) {
+  // 胴体
+  const bodyY = y + Math.sin(x * 0.3) * 0.5;
+  const bodyDist = Math.sqrt(x * x * 0.15 + bodyY * bodyY + z * z) - 2;
+
+  // 翼（大きく広がる）
+  const absZ = Math.abs(z);
+  const wingSpan = absZ - 2;
+  let wingDist = 999;
+  if (wingSpan > 0 && wingSpan < 14) {
+    const curve = Math.sin(wingSpan * 0.2) * 3 - wingSpan * 0.3;
+    const wy = y - 1 - curve;
+    const thickness = 0.5 * (1 - wingSpan / 14);
+    if (Math.abs(wy) < Math.max(thickness, 0.1)) {
+      const profile = 4 - Math.abs(x) * 0.4 - wingSpan * 0.15;
+      if (profile > 0) wingDist = -0.3;
+    }
+  }
+
+  // 頭
+  const headDist = Math.sqrt((x - 4) ** 2 + (y - 2) ** 2 + z * z) - 1.5;
+
+  // 尻尾（長い炎のような）
+  const tailLen = Math.max(0, -x - 3);
+  if (tailLen > 0) {
+    const tailY = y + Math.sin(tailLen * 0.5) * 2;
+    const tailZ = z + Math.cos(tailLen * 0.3) * 1.5;
+    const tr = Math.max(1 - tailLen * 0.06, 0.2);
+    const td = Math.sqrt(tailY * tailY + tailZ * tailZ) - tr;
+    return Math.min(bodyDist, wingDist, headDist, td);
+  }
+
+  let d = Math.min(bodyDist, wingDist, headDist);
+  d += noise3D(x * 0.4, y * 0.4, z * 0.4) * 0.3 - 0.15;
+  return d;
+}
+
+// ── SDF: 球体（シンプル） ──
+function sdfSphere(x, y, z) {
+  return Math.sqrt(x * x + y * y + z * z) - 8 + noise3D(x * 0.3, y * 0.3, z * 0.3) * 2;
+}
+
+// ── ボクセル生成 ──
+function generateVoxels(shapeName) {
+  const voxels = [];
+  const sdf = shapeName === 'dragon' ? sdfDragon :
+              shapeName === 'phoenix' ? sdfPhoenix : sdfSphere;
+  const range = shapeName === 'sphere' ? 12 : 20;
+  const step = 1.0;
+
+  for (let x = -range; x <= range; x += step) {
+    for (let y = -range / 2; y <= range / 2; y += step) {
+      for (let z = -range; z <= range; z += step) {
+        if (sdf(x, y, z) < 0) {
+          voxels.push({ x, y, z });
+        }
+      }
+    }
+  }
+  return voxels;
+}
+
+// ── InstancedMesh ──
+let mesh;
+let voxelData = []; // { tx, ty, tz, x, y, z, vx, vy, vz }
+const dummy = new THREE.Object3D();
+const tempColor = new THREE.Color();
+
+function buildMesh(shapeName) {
+  if (mesh) scene.remove(mesh);
+
+  const raw = generateVoxels(shapeName);
+  document.getElementById('voxel-count').textContent = `${raw.length} voxels`;
+
+  const geo = new THREE.BoxGeometry(0.9, 0.9, 0.9);
+  const mat = new THREE.MeshStandardMaterial({
+    roughness: 0.4, metalness: 0.3,
+  });
+
+  mesh = new THREE.InstancedMesh(geo, mat, raw.length);
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+
+  // インスタンスカラー
+  const colors = new Float32Array(raw.length * 3);
+  mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
+  mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+
+  voxelData = raw.map((v, i) => ({
+    tx: v.x, ty: v.y, tz: v.z, // target
+    x: v.x, y: v.y, z: v.z,   // current
+    vx: 0, vy: 0, vz: 0,       // velocity
+    idx: i,
+  }));
+
+  applyColors();
+
+  // 初期位置設定
+  for (let i = 0; i < voxelData.length; i++) {
+    const d = voxelData[i];
+    dummy.position.set(d.x, d.y, d.z);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(i, dummy.matrix);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+
+  scene.add(mesh);
+}
+
+function applyColors() {
+  const pal = PALETTES[paletteIdx].colors;
+  for (let i = 0; i < voxelData.length; i++) {
+    const d = voxelData[i];
+    const dist = Math.sqrt(d.tx * d.tx + d.ty * d.ty + d.tz * d.tz);
+    const t = (dist / 20 + noise3D(d.tx * 0.2, d.ty * 0.2, d.tz * 0.2) * 0.5) % 1;
+    const idx = Math.floor(t * (pal.length - 1));
+    const frac = t * (pal.length - 1) - idx;
+    const c1 = new THREE.Color(pal[idx]);
+    const c2 = new THREE.Color(pal[Math.min(idx + 1, pal.length - 1)]);
+    tempColor.lerpColors(c1, c2, frac);
+    mesh.instanceColor.setXYZ(i, tempColor.r, tempColor.g, tempColor.b);
+  }
+  mesh.instanceColor.needsUpdate = true;
+}
+
+// ── 物理 ──
+const STIFFNESS = 0.08;
+const DAMPING = 0.88;
+const MOUSE_RADIUS = 8;
+const MOUSE_FORCE = 0.8;
+
+let mouseWorld = new THREE.Vector3(9999, 9999, 9999);
+const raycaster = new THREE.Raycaster();
+const mouseNDC = new THREE.Vector2();
+const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+
+function explode() {
+  for (const d of voxelData) {
+    const angle1 = Math.random() * Math.PI * 2;
+    const angle2 = Math.random() * Math.PI - Math.PI / 2;
+    const force = 8 + Math.random() * 15;
+    d.vx += Math.cos(angle1) * Math.cos(angle2) * force;
+    d.vy += Math.sin(angle2) * force * 0.7 + 3;
+    d.vz += Math.sin(angle1) * Math.cos(angle2) * force;
+  }
+}
+
+function updatePhysics() {
+  for (const d of voxelData) {
+    // バネ力（target位置に戻る）
+    const dx = d.tx - d.x;
+    const dy = d.ty - d.y;
+    const dz = d.tz - d.z;
+    d.vx += dx * STIFFNESS;
+    d.vy += dy * STIFFNESS;
+    d.vz += dz * STIFFNESS;
+
+    // マウス斥力
+    const mx = d.x - mouseWorld.x;
+    const my = d.y - mouseWorld.y;
+    const mz = d.z - mouseWorld.z;
+    const mDist = Math.sqrt(mx * mx + my * my + mz * mz);
+    if (mDist < MOUSE_RADIUS && mDist > 0.01) {
+      const force = (1 - mDist / MOUSE_RADIUS) * MOUSE_FORCE;
+      d.vx += (mx / mDist) * force;
+      d.vy += (my / mDist) * force;
+      d.vz += (mz / mDist) * force;
+    }
+
+    // 減衰
+    d.vx *= DAMPING;
+    d.vy *= DAMPING;
+    d.vz *= DAMPING;
+
+    // 位置更新
+    d.x += d.vx;
+    d.y += d.vy;
+    d.z += d.vz;
+
+    // 行列更新
+    dummy.position.set(d.x, d.y, d.z);
+
+    // 速度に応じた回転
+    const speed = Math.sqrt(d.vx * d.vx + d.vy * d.vy + d.vz * d.vz);
+    if (speed > 0.1) {
+      dummy.rotation.x += d.vx * 0.05;
+      dummy.rotation.y += d.vy * 0.05;
+      dummy.rotation.z += d.vz * 0.05;
+    } else {
+      dummy.rotation.set(0, 0, 0);
+    }
+
+    dummy.updateMatrix();
+    mesh.setMatrixAt(d.idx, dummy.matrix);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+}
+
+// ── マウス追跡 ──
+function updateMouseWorld(e) {
+  mouseNDC.x = (e.clientX / innerWidth) * 2 - 1;
+  mouseNDC.y = -(e.clientY / innerHeight) * 2 + 1;
+  raycaster.setFromCamera(mouseNDC, camera);
+  const target = new THREE.Vector3();
+  raycaster.ray.intersectPlane(plane, target);
+  if (target) mouseWorld.copy(target);
+}
+
+// ── イベント ──
+window.addEventListener('mousemove', updateMouseWorld);
+
+window.addEventListener('click', e => {
+  if (e.target.closest('#controls')) return;
+  explode();
+});
+
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); explode(); }
+});
+
+window.addEventListener('touchstart', e => {
+  if (e.target.closest('#controls')) return;
+  explode();
+});
+
+document.getElementById('btn-explode').onclick = explode;
+document.getElementById('btn-palette').onclick = () => {
+  paletteIdx = (paletteIdx + 1) % PALETTES.length;
+  applyColors();
+};
+document.getElementById('btn-shape').onclick = () => {
+  shapeIdx = (shapeIdx + 1) % SHAPES.length;
+  buildMesh(SHAPES[shapeIdx]);
+};
+document.getElementById('btn-rotate').onclick = (e) => {
+  controls.autoRotate = !controls.autoRotate;
+  e.target.style.opacity = controls.autoRotate ? 1 : 0.4;
+};
+
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ── ループ ──
+function animate() {
+  requestAnimationFrame(animate);
+  updatePhysics();
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+// ── 起動 ──
+buildMesh('dragon');
+animate();
+</script>
+</body>
+</html>
