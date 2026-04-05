@@ -30,20 +30,27 @@ canvas{display:block}
   position:fixed;bottom:44px;left:50%;transform:translateX(-50%);
   color:rgba(255,255,255,0.15);font-size:11px;pointer-events:none;
 }
+#loading{
+  position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);
+  color:rgba(255,255,255,0.4);font:14px monospace;z-index:100;display:none;
+}
+#loading.show{display:block}
 </style>
 </head>
 <body>
 <div id="title">
   <h1>VOXEL DRAGON</h1>
-  <p>PURE MATH - No 3D models</p>
+  <p>ANATOMICAL SDF - Skeleton / Muscle / Skin</p>
 </div>
 <div id="controls">
   <button id="btn-explode">💥 爆散 (Click/Space)</button>
   <button id="btn-palette">🎨 配色切替</button>
   <button id="btn-shape">🔄 形状切替</button>
   <button id="btn-rotate">🌀 自動回転</button>
+  <button id="btn-quality">📐 高精細</button>
 </div>
 <div id="voxel-count"></div>
+<div id="loading">Generating voxels...</div>
 <div id="info">クリックで爆散 ─ マウスで近づくとボクセルが逃げる ─ ドラッグで回転</div>
 
 <script type="importmap">
@@ -61,10 +68,10 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 // ── シーン設定 ──
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x08080f);
-scene.fog = new THREE.FogExp2(0x08080f, 0.015);
+scene.fog = new THREE.FogExp2(0x08080f, 0.012);
 
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 200);
-camera.position.set(0, 8, 35);
+camera.position.set(0, 8, 38);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(innerWidth, innerHeight);
@@ -78,29 +85,86 @@ controls.autoRotate = true;
 controls.autoRotateSpeed = 1.5;
 
 // ── ライティング ──
-const ambientLight = new THREE.AmbientLight(0x404060, 0.5);
-scene.add(ambientLight);
-const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+scene.add(new THREE.AmbientLight(0x404060, 0.6));
+const dirLight = new THREE.DirectionalLight(0xffffff, 1.3);
 dirLight.position.set(10, 20, 15);
 scene.add(dirLight);
+const rimLight = new THREE.DirectionalLight(0x6366f1, 0.4);
+rimLight.position.set(-10, 5, -10);
+scene.add(rimLight);
 const pointLight = new THREE.PointLight(0x6366f1, 1, 50);
 pointLight.position.set(-5, 10, 5);
 scene.add(pointLight);
 
 // ── カラーパレット ──
 const PALETTES = [
-  { name: 'Dragon Fire', colors: [0xef4444, 0xf97316, 0xfbbf24, 0xf59e0b, 0xdc2626] },
-  { name: 'Ice Dragon', colors: [0x3b82f6, 0x06b6d4, 0x22d3ee, 0x67e8f9, 0x0ea5e9] },
-  { name: 'Poison', colors: [0x22c55e, 0x10b981, 0x34d399, 0x6ee7b7, 0x059669] },
-  { name: 'Shadow', colors: [0x8b5cf6, 0xa855f7, 0xc084fc, 0x7c3aed, 0x6366f1] },
-  { name: 'Gold', colors: [0xfbbf24, 0xf59e0b, 0xd97706, 0xfcd34d, 0xeab308] },
-  { name: 'Mono', colors: [0xf1f5f9, 0xcbd5e1, 0x94a3b8, 0xe2e8f0, 0x64748b] },
+  { name: 'Dragon Fire', colors: [0xef4444, 0xf97316, 0xfbbf24, 0xf59e0b, 0xdc2626], bone: 0xd4d8e0, muscle: 0x8b1a1a },
+  { name: 'Ice Dragon', colors: [0x3b82f6, 0x06b6d4, 0x22d3ee, 0x67e8f9, 0x0ea5e9], bone: 0xe0e8f0, muscle: 0x1e3a5f },
+  { name: 'Poison', colors: [0x22c55e, 0x10b981, 0x34d399, 0x6ee7b7, 0x059669], bone: 0xd8e8d0, muscle: 0x1a4a2e },
+  { name: 'Shadow', colors: [0x8b5cf6, 0xa855f7, 0xc084fc, 0x7c3aed, 0x6366f1], bone: 0xd8d0e8, muscle: 0x3d1a6e },
+  { name: 'Gold', colors: [0xfbbf24, 0xf59e0b, 0xd97706, 0xfcd34d, 0xeab308], bone: 0xf0e8d0, muscle: 0x6b4a0a },
+  { name: 'Mono', colors: [0xf1f5f9, 0xcbd5e1, 0x94a3b8, 0xe2e8f0, 0x64748b], bone: 0xfafafa, muscle: 0x374151 },
 ];
 let paletteIdx = 0;
 
-// ── 形状定義（純粋数学） ──
+// ── 形状定義 ──
 const SHAPES = ['dragon', 'phoenix', 'sphere'];
 let shapeIdx = 0;
+let highQuality = false;
+
+// ══════════════════════════════════════════════════════════
+// SDF Primitives (ported from iquilezles.org/articles/distfunctions)
+// ══════════════════════════════════════════════════════════
+
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+function len2(x, y) { return Math.sqrt(x * x + y * y); }
+function len3(x, y, z) { return Math.sqrt(x * x + y * y + z * z); }
+function dot2(ax, ay, bx, by) { return ax * bx + ay * by; }
+function dot3(ax, ay, az, bx, by, bz) { return ax * bx + ay * by + az * bz; }
+function mix(a, b, t) { return a + (b - a) * t; }
+
+function sdSphere(px, py, pz, r) { return len3(px, py, pz) - r; }
+
+function sdEllipsoid(px, py, pz, rx, ry, rz) {
+  const k0 = len3(px / rx, py / ry, pz / rz);
+  const k1 = len3(px / (rx * rx), py / (ry * ry), pz / (rz * rz));
+  return k0 < 0.0001 ? -Math.min(rx, ry, rz) : k0 * (k0 - 1) / k1;
+}
+
+function sdCapsule(px, py, pz, ax, ay, az, bx, by, bz, r) {
+  const pax = px - ax, pay = py - ay, paz = pz - az;
+  const bax = bx - ax, bay = by - ay, baz = bz - az;
+  const h = clamp(dot3(pax, pay, paz, bax, bay, baz) / dot3(bax, bay, baz, bax, bay, baz), 0, 1);
+  return len3(pax - bax * h, pay - bay * h, paz - baz * h) - r;
+}
+
+function sdRoundCone(px, py, pz, r1, r2, h) {
+  const b = (r1 - r2) / h;
+  const a2 = 1 - b * b;
+  if (a2 <= 0) return len3(px, py, pz) - r1;
+  const a = Math.sqrt(a2);
+  const qx = len2(px, pz), qy = py;
+  const k = dot2(qx, qy, -b, a);
+  if (k < 0) return len2(qx, qy) - r1;
+  if (k > a * h) return len2(qx, qy - h) - r2;
+  return dot2(qx, qy, a, b) - r1;
+}
+
+function sdBox(px, py, pz, bx, by, bz) {
+  const qx = Math.abs(px) - bx, qy = Math.abs(py) - by, qz = Math.abs(pz) - bz;
+  return len3(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0)) +
+         Math.min(Math.max(qx, Math.max(qy, qz)), 0);
+}
+
+function opSmoothUnion(a, b, k) {
+  k *= 4;
+  const h = Math.max(k - Math.abs(a - b), 0);
+  return Math.min(a, b) - h * h * 0.25 / k;
+}
+
+function opSmoothSubtraction(a, b, k) {
+  return -opSmoothUnion(a, -b, k);
+}
 
 // ── ノイズ関数 ──
 function hash(x, y, z) {
@@ -125,122 +189,330 @@ function noise3D(x, y, z) {
          n011*(1-sx)*sy*sz + n111*sx*sy*sz;
 }
 
-// ── SDF: ドラゴン ──
-function sdfDragon(x, y, z) {
-  // 胴体: 曲がったカプセル
-  const spineT = x * 0.15;
-  const spineY = Math.sin(spineT * 0.8) * 2 + y;
-  const spineZ = Math.cos(spineT * 0.5) * 1.5 + z;
-  const bodyRadius = 2.2 - Math.abs(x) * 0.08;
-  const bodyDist = Math.sqrt(spineY * spineY + spineZ * spineZ) - Math.max(bodyRadius, 0.5);
-
-  // 頭
-  const headX = x - 10, headY = y - 1.5, headZ = z;
-  const headDist = Math.sqrt(headX * headX + headY * headY * 1.3 + headZ * headZ) - 3;
-  // 口（突き出し）
-  const snoutX = x - 14, snoutY = y - 0.5, snoutZ = z;
-  const snoutDist = Math.sqrt(snoutX * snoutX + snoutY * snoutY * 2.5 + snoutZ * snoutZ * 2) - 1.8;
-
-  // 尻尾
-  const tailT = Math.max(0, -x - 5) * 0.3;
-  const tailY = y - Math.sin(tailT * 2) * 3;
-  const tailZ = z - Math.cos(tailT) * 2;
-  const tailRadius = Math.max(1.5 - tailT * 0.3, 0.3);
-  const tailDist = (x < -5) ? Math.sqrt(tailY * tailY + tailZ * tailZ) - tailRadius : 999;
-
-  // 翼（左右対称）
-  const wingX = x - 2;
-  const absZ = Math.abs(z);
-  const wingSpan = absZ - 3;
-  if (wingSpan > 0 && wingSpan < 10 && wingX > -4 && wingX < 6) {
-    const wingY = y - 2 - wingSpan * 0.5 + Math.sin(wingSpan * 0.5) * 2;
-    const wingThickness = 0.6 - wingSpan * 0.04;
-    if (Math.abs(wingY) < Math.max(wingThickness, 0.1) * (1 + Math.sin(wingX * 0.3) * 0.3)) {
-      const wingProfile = 3 - wingSpan * 0.2 - Math.abs(wingX - 1) * 0.3;
-      if (wingProfile > 0) return -0.5;
-    }
+function fbm(x, y, z) {
+  let v = 0, a = 0.5, f = 1;
+  for (let i = 0; i < 3; i++) {
+    v += a * noise3D(x * f, y * f, z * f);
+    f *= 2; a *= 0.5;
   }
+  return v;
+}
 
-  // 角
-  const hornBase = x - 11;
-  const hornL = Math.sqrt(hornBase * hornBase + (y - 4 - hornBase * 0.3) ** 2 + (z - 1.5) ** 2) - 0.5;
-  const hornR = Math.sqrt(hornBase * hornBase + (y - 4 - hornBase * 0.3) ** 2 + (z + 1.5) ** 2) - 0.5;
-
-  // 脚（4本）
-  const legs = [
-    [5, -3, 2.5], [5, -3, -2.5],   // 前脚
-    [-4, -3, 2.5], [-4, -3, -2.5],  // 後脚
+// ══════════════════════════════════════════════════════════
+// Dragon spine path (shared between body and skeleton)
+// ══════════════════════════════════════════════════════════
+function dragonSpine(t) {
+  return [
+    mix(-9, 9, t),
+    Math.sin(t * Math.PI * 1.8) * 1.5 + Math.cos(t * Math.PI * 0.8) * 0.5,
+    Math.sin(t * 2.5) * 0.6
   ];
-  let legDist = 999;
-  for (const [lx, ly, lz] of legs) {
-    const d = Math.sqrt((x - lx) ** 2 + Math.max(0, y - ly) ** 2 * 0.3 + (z - lz) ** 2) - 1;
-    legDist = Math.min(legDist, d);
-  }
-
-  let d = Math.min(bodyDist, headDist, snoutDist, tailDist, legDist, hornL, hornR);
-
-  // ノイズでディテール追加
-  d += noise3D(x * 0.5, y * 0.5, z * 0.5) * 0.4 - 0.2;
-
-  return d;
 }
 
-// ── SDF: フェニックス ──
-function sdfPhoenix(x, y, z) {
-  // 胴体
-  const bodyY = y + Math.sin(x * 0.3) * 0.5;
-  const bodyDist = Math.sqrt(x * x * 0.15 + bodyY * bodyY + z * z) - 2;
+function dragonTail(t) {
+  return [
+    -9 - t * 13,
+    Math.sin(t * 5.5) * 3.2 * t,
+    Math.cos(t * 3.5) * 2.8 * t
+  ];
+}
 
-  // 翼（大きく広がる）
-  const absZ = Math.abs(z);
-  const wingSpan = absZ - 2;
-  let wingDist = 999;
-  if (wingSpan > 0 && wingSpan < 14) {
-    const curve = Math.sin(wingSpan * 0.2) * 3 - wingSpan * 0.3;
-    const wy = y - 1 - curve;
-    const thickness = 0.5 * (1 - wingSpan / 14);
-    if (Math.abs(wy) < Math.max(thickness, 0.1)) {
-      const profile = 4 - Math.abs(x) * 0.4 - wingSpan * 0.15;
-      if (profile > 0) wingDist = -0.3;
+// ══════════════════════════════════════════════════════════
+// SDF: ドラゴン骨格（レイヤー判定用）
+// ══════════════════════════════════════════════════════════
+function sdfDragonBone(x, y, z) {
+  // Quick bounds check
+  if (len3(x - 0, y, z) > 30) return 30;
+
+  let bone = 999;
+  // Spine
+  for (let i = 0; i < 16; i++) {
+    const [ax, ay, az] = dragonSpine(i / 16);
+    const [bx, by, bz] = dragonSpine((i + 1) / 16);
+    bone = Math.min(bone, sdCapsule(x, y, z, ax, ay, az, bx, by, bz, 0.35));
+  }
+  // Neck
+  bone = Math.min(bone, sdCapsule(x, y, z, 9, 0.8, 0, 10.5, 2.5, 0, 0.25));
+  bone = Math.min(bone, sdCapsule(x, y, z, 10.5, 2.5, 0, 12, 4.5, 0, 0.22));
+  bone = Math.min(bone, sdCapsule(x, y, z, 12, 4.5, 0, 13.5, 5.8, 0, 0.2));
+  // Skull
+  bone = Math.min(bone, sdEllipsoid(x - 14.5, y - 5.8, z, 2.2, 1.6, 1.3) - 0.1);
+  // Jaw bone
+  bone = Math.min(bone, sdCapsule(x, y, z, 14, 4.5, 0, 17.5, 4.0, 0, 0.18));
+  // Tail
+  for (let i = 0; i < 14; i++) {
+    const [ax, ay, az] = dragonTail(i / 14);
+    const [bx, by, bz] = dragonTail((i + 1) / 14);
+    bone = Math.min(bone, sdCapsule(x, y, z, ax, ay, az, bx, by, bz, mix(0.3, 0.08, i / 14)));
+  }
+  // Leg bones
+  const legBones = [
+    [[6.5, -0.3, 3], [7, -3, 3.5], [6.5, -5.5, 3.8]],
+    [[6.5, -0.3, -3], [7, -3, -3.5], [6.5, -5.5, -3.8]],
+    [[-3, -0.3, 3], [-2.5, -3.5, 3.5], [-3, -5.5, 3.8]],
+    [[-3, -0.3, -3], [-2.5, -3.5, -3.5], [-3, -5.5, -3.8]],
+  ];
+  for (const pts of legBones) {
+    bone = Math.min(bone, sdCapsule(x, y, z, ...pts[0], ...pts[1], 0.18));
+    bone = Math.min(bone, sdCapsule(x, y, z, ...pts[1], ...pts[2], 0.14));
+  }
+  // Wing bones
+  for (const side of [-1, 1]) {
+    const sz = z * side;
+    bone = Math.min(bone, sdCapsule(x, y, sz, 2, 1, 2.5, 0, 4, 6, 0.15));
+    bone = Math.min(bone, sdCapsule(x, y, sz, 0, 4, 6, -3, 2.5, 10, 0.12));
+    bone = Math.min(bone, sdCapsule(x, y, sz, -3, 2.5, 10, -5.5, 0, 14, 0.1));
+    bone = Math.min(bone, sdCapsule(x, y, sz, -5.5, 0, 14, -7, -2.5, 17, 0.07));
+  }
+  return bone;
+}
+
+// ══════════════════════════════════════════════════════════
+// SDF: ドラゴン（解剖学的ディテール）
+// ══════════════════════════════════════════════════════════
+function sdfDragon(x, y, z) {
+  // ── Quick bounding check ──
+  const bd = len3(x - 0, y, z) - 28;
+  if (bd > 2) return bd;
+
+  // ── Body: 16-segment spine with varying radius ──
+  let body = 999;
+  for (let i = 0; i < 16; i++) {
+    const t0 = i / 16, t1 = (i + 1) / 16;
+    const [ax, ay, az] = dragonSpine(t0);
+    const [bx, by, bz] = dragonSpine(t1);
+    const tM = (t0 + t1) / 2;
+    // Body radius: thick center, taper at ends, shoulder/hip bulge
+    let r = 2.2 * (1 - Math.pow(Math.abs(tM - 0.5) * 2, 1.5) * 0.35);
+    r += Math.exp(-(tM - 0.73) * (tM - 0.73) * 60) * 0.5; // shoulder
+    r += Math.exp(-(tM - 0.28) * (tM - 0.28) * 60) * 0.4; // hip
+    body = opSmoothUnion(body, sdCapsule(x, y, z, ax, ay, az, bx, by, bz, r), 0.6);
+  }
+
+  // ── Belly ridge (ventral keel) ──
+  for (let i = 0; i < 7; i++) {
+    const t = (i + 2) / 10;
+    const [sx, sy, sz2] = dragonSpine(t);
+    const ridge = sdEllipsoid(x - sx, y - (sy - 1.6), z - sz2, 1.6, 0.35, 1.0);
+    body = opSmoothUnion(body, ridge, 0.45);
+  }
+
+  // ── Neck: 3 curved segments ──
+  body = opSmoothUnion(body, sdCapsule(x, y, z, 9, 0.8, 0, 10.5, 2.5, 0, 1.5), 0.9);
+  body = opSmoothUnion(body, sdCapsule(x, y, z, 10.5, 2.5, 0, 12, 4.5, 0, 1.3), 0.7);
+  body = opSmoothUnion(body, sdCapsule(x, y, z, 12, 4.5, 0, 13.5, 5.8, 0, 1.1), 0.6);
+
+  // ── Head: skull + brow + cheekbones ──
+  body = opSmoothUnion(body, sdEllipsoid(x - 14.5, y - 5.8, z, 3.0, 2.4, 2.1), 0.6);
+  // Brow ridges
+  for (const s of [-1, 1]) {
+    body = opSmoothUnion(body, sdCapsule(x, y, z, 13, 6.8, s * 0.8, 15, 7.2, s * 1.6, 0.42), 0.25);
+    // Cheekbones
+    body = opSmoothUnion(body, sdEllipsoid(x - 14, y - 5.3, z - s * 1.7, 1.1, 0.55, 0.7), 0.35);
+  }
+
+  // ── Snout (upper jaw) ──
+  body = opSmoothUnion(body, sdCapsule(x, y, z, 15, 5.5, 0, 18.5, 4.8, 0, 1.0), 0.5);
+  body = opSmoothUnion(body, sdSphere(x - 19, y - 4.6, z, 0.65), 0.3);
+
+  // ── Lower jaw (separated) ──
+  body = opSmoothUnion(body, sdCapsule(x, y, z, 14, 4.2, 0, 17, 3.8, 0, 0.85), 0.4);
+  body = opSmoothUnion(body, sdCapsule(x, y, z, 17, 3.8, 0, 18.5, 4.0, 0, 0.45), 0.3);
+
+  // Mouth gap
+  body = opSmoothSubtraction(sdBox(x - 16.5, y - 4.3, z, 2.5, 0.13, 0.7), body, 0.18);
+
+  // Nostrils
+  for (const s of [-1, 1])
+    body = opSmoothSubtraction(sdSphere(x - 18.8, y - 4.3, z - s * 0.45, 0.22), body, 0.08);
+
+  // ── Horns: main + small forward pair ──
+  for (const s of [-1, 1]) {
+    const hx = x - 13, hy = y - 7.8, hz = z - s * 1.5;
+    const a = 0.38;
+    const rx = hx * Math.cos(a) + hy * Math.sin(a);
+    const ry = -hx * Math.sin(a) + hy * Math.cos(a);
+    body = opSmoothUnion(body, sdRoundCone(hz, -ry, rx, 0.5, 0.06, 4.2), 0.22);
+    // Small forward horns
+    body = opSmoothUnion(body, sdRoundCone(z - s * 0.9, -(y - 7.0), x - 15.5, 0.18, 0.04, 1.4), 0.12);
+  }
+
+  // ── Eyes (socket + eyeball) ──
+  for (const s of [-1, 1]) {
+    body = opSmoothSubtraction(sdSphere(x - 14.5, y - 6.3, z - s * 1.35, 0.55), body, 0.12);
+    body = opSmoothUnion(body, sdSphere(x - 14.3, y - 6.2, z - s * 1.3, 0.32), 0.04);
+  }
+
+  // ── Tail: 14 segments + blade tip ──
+  let tail = 999;
+  for (let i = 0; i < 14; i++) {
+    const t0 = i / 14, t1 = (i + 1) / 14;
+    const [ax, ay, az] = dragonTail(t0);
+    const [bx, by, bz] = dragonTail(t1);
+    tail = opSmoothUnion(tail, sdCapsule(x, y, z, ax, ay, az, bx, by, bz, mix(1.4, 0.1, t0 * t0)), 0.4);
+  }
+  // Diamond blade tip
+  const [btx, bty, btz] = dragonTail(1);
+  tail = opSmoothUnion(tail, sdEllipsoid(x - btx, y - bty, z - btz, 1.6, 0.2, 2.2), 0.2);
+  body = opSmoothUnion(body, tail, 0.6);
+
+  // ── Legs (4) with muscle definition ──
+  const legs = [
+    { hip: [6.5, -0.3, 3], knee: [7, -3, 3.5], ankle: [6.5, -5.5, 3.8], foot: [7.5, -6.5, 3.5], r: [1.2, 0.65, 0.45] },
+    { hip: [6.5, -0.3, -3], knee: [7, -3, -3.5], ankle: [6.5, -5.5, -3.8], foot: [7.5, -6.5, -3.5], r: [1.2, 0.65, 0.45] },
+    { hip: [-3, -0.3, 3], knee: [-2.5, -3.5, 3.5], ankle: [-3, -5.5, 3.8], foot: [-2, -6.5, 3.5], r: [1.3, 0.6, 0.4] },
+    { hip: [-3, -0.3, -3], knee: [-2.5, -3.5, -3.5], ankle: [-3, -5.5, -3.8], foot: [-2, -6.5, -3.5], r: [1.3, 0.6, 0.4] },
+  ];
+  for (const L of legs) {
+    let leg = sdCapsule(x, y, z, ...L.hip, ...L.knee, L.r[0]);
+    leg = opSmoothUnion(leg, sdCapsule(x, y, z, ...L.knee, ...L.ankle, L.r[1]), 0.45);
+    leg = opSmoothUnion(leg, sdCapsule(x, y, z, ...L.ankle, ...L.foot, L.r[2]), 0.3);
+    // Thigh muscle bulge
+    const mx = (L.hip[0] + L.knee[0]) / 2, my = (L.hip[1] + L.knee[1]) / 2 - 0.3, mz = (L.hip[2] + L.knee[2]) / 2;
+    leg = opSmoothUnion(leg, sdEllipsoid(x - mx, y - my, z - mz, 0.85, 0.5, 0.85), 0.35);
+    // Claws (3 per foot)
+    for (const off of [-0.5, 0, 0.5]) {
+      const cx = L.foot[0] + 0.6, cy = L.foot[1] - 0.5, cz = L.foot[2] + off;
+      leg = opSmoothUnion(leg, sdRoundCone(y - cy + 0.3, -(x - cx), z - cz, 0.16, 0.03, 0.85), 0.07);
+    }
+    body = opSmoothUnion(body, leg, 0.5);
+  }
+
+  // ── Wings (bilateral symmetry, 4 bone segments + membrane) ──
+  for (const side of [-1, 1]) {
+    const sz = z * side;
+    // Shoulder joint
+    body = opSmoothUnion(body, sdSphere(x - 2, y - 1, sz - 2.5, 0.75), 0.4);
+    // 4 bone segments
+    const b1 = sdCapsule(x, y, sz, 2, 1, 2.5, 0, 4.5, 6, 0.38);
+    const b2 = sdCapsule(x, y, sz, 0, 4.5, 6, -3, 2.5, 10.5, 0.28);
+    const b3 = sdCapsule(x, y, sz, -3, 2.5, 10.5, -5.5, 0, 14.5, 0.18);
+    const b4 = sdCapsule(x, y, sz, -5.5, 0, 14.5, -7, -2.5, 17, 0.1);
+    let wing = opSmoothUnion(b1, b2, 0.3);
+    wing = opSmoothUnion(wing, b3, 0.25);
+    wing = opSmoothUnion(wing, b4, 0.2);
+    // Wing membrane
+    const wOff = sz - 2.5;
+    if (wOff > 0 && wOff < 15) {
+      const wt = wOff / 15;
+      const curveY = mix(3, -3.5, wt) + Math.sin(wt * 3.2) * 1.8;
+      const memY = y - curveY;
+      const memX = x - mix(3, -6.5, wt);
+      const pW = mix(5.5, 1.2, wt * wt);
+      const thickness = 0.1 + 0.06 * (1 - wt);
+      wing = opSmoothUnion(wing, sdBox(memX, memY, 0, pW, thickness, 0.6) - 0.06, 0.3);
+    }
+    // Wing claw at top joint
+    wing = opSmoothUnion(wing, sdRoundCone(sz - 6.5, -(y - 5), x + 0.5, 0.13, 0.02, 1.1), 0.08);
+    body = opSmoothUnion(body, wing, 0.35);
+  }
+
+  // ── Dorsal spines (12) ──
+  for (let i = 0; i < 12; i++) {
+    const t = i / 11;
+    const [sx, sy] = dragonSpine(mix(0.08, 0.88, t));
+    const nearShoulder = Math.exp(-(t - 0.55) * (t - 0.55) * 25);
+    const h = mix(0.9, 0.3, Math.abs(t - 0.35) * 1.5) + nearShoulder * 0.5;
+    body = opSmoothUnion(body, sdRoundCone(z, -(y - sy - h - 1.6), x - sx, 0.26, 0.03, h), 0.13);
+  }
+
+  // ── Ribcage (subtle side ridges) ──
+  for (let i = 0; i < 6; i++) {
+    const t = (i + 2) / 10;
+    const [rx, ry, rz] = dragonSpine(t);
+    for (const s of [-1, 1]) {
+      body = opSmoothUnion(body, sdCapsule(x, y, z, rx, ry, rz + s * 0.4, rx + 0.2, ry - 1.3, rz + s * 2.3, 0.12), 0.25);
     }
   }
 
-  // 頭
-  const headDist = Math.sqrt((x - 4) ** 2 + (y - 2) ** 2 + z * z) - 1.5;
+  // ── Scale texture ──
+  body += fbm(x * 0.35, y * 0.35, z * 0.35) * 0.3 - 0.12;
+  body += noise3D(x * 1.5, y * 1.5, z * 1.5) * 0.06;
 
-  // 尻尾（長い炎のような）
-  const tailLen = Math.max(0, -x - 3);
-  if (tailLen > 0) {
-    const tailY = y + Math.sin(tailLen * 0.5) * 2;
-    const tailZ = z + Math.cos(tailLen * 0.3) * 1.5;
-    const tr = Math.max(1 - tailLen * 0.06, 0.2);
-    const td = Math.sqrt(tailY * tailY + tailZ * tailZ) - tr;
-    return Math.min(bodyDist, wingDist, headDist, td);
+  return body;
+}
+
+// ══════════════════════════════════════════════════════════
+// SDF: フェニックス
+// ══════════════════════════════════════════════════════════
+function sdfPhoenix(x, y, z) {
+  let body = sdEllipsoid(x, y, z, 3.5, 1.8, 1.8);
+  body = opSmoothUnion(body, sdCapsule(x, y, z, 2.5, 0.5, 0, 5, 3, 0, 1.0), 0.8);
+  body = opSmoothUnion(body, sdSphere(x - 6, y - 3.5, z, 1.3), 0.5);
+  body = opSmoothUnion(body, sdRoundCone(z, -(x - 8), y - 3, 0.5, 0.1, 2), 0.3);
+
+  for (let i = 0; i < 5; i++) {
+    const t = i / 4, a = mix(-0.3, 0.5, t);
+    const cx = 5 - Math.cos(a) * (2 + t * 2), cy = 4.5 + Math.sin(a) * (2 + t * 2);
+    body = opSmoothUnion(body, sdCapsule(x, y, z, 5.5, 4, 0, cx, cy, (t - 0.5) * 1.5, mix(0.15, 0.08, t)), 0.2);
   }
 
-  let d = Math.min(bodyDist, wingDist, headDist);
-  d += noise3D(x * 0.4, y * 0.4, z * 0.4) * 0.3 - 0.15;
-  return d;
+  for (const side of [-1, 1]) {
+    const sz = z * side;
+    let wing = opSmoothUnion(
+      sdCapsule(x, y, sz, 0, 0.5, 1.5, -2, 3, 7, 0.3),
+      sdCapsule(x, y, sz, -2, 3, 7, -5, 1, 12, 0.2), 0.3);
+    wing = opSmoothUnion(wing, sdCapsule(x, y, sz, -5, 1, 12, -7, -2, 15, 0.12), 0.3);
+    for (let i = 0; i < 6; i++) {
+      const ft = i / 5;
+      const fx = mix(-1, -7, ft), fy = mix(2, -2.5, ft), fz = mix(4, 15, ft);
+      wing = opSmoothUnion(wing, sdCapsule(x, y, sz, fx, fy, fz, fx - 2 - ft, fy - 1.5, fz + 1.5, mix(0.2, 0.08, ft)), 0.2);
+    }
+    body = opSmoothUnion(body, wing, 0.5);
+  }
+
+  for (let i = 0; i < 7; i++) {
+    const t = i / 6, spread = (t - 0.5) * 3;
+    body = opSmoothUnion(body, sdCapsule(x, y, z, -3, -0.5, spread * 0.3, -3 - (12 + t * 4), Math.sin(t * 3) * 2, spread * 2, mix(0.3, 0.06, 0.5)), 0.3);
+  }
+
+  for (const s of [-1, 1]) {
+    const leg = sdCapsule(x, y, z, 1, -1.5, s * 1, 1.5, -4, s * 1.2, 0.35);
+    body = opSmoothUnion(body, opSmoothUnion(leg, sdCapsule(x, y, z, 1.5, -4, s * 1.2, 2.5, -4.5, s * 1.3, 0.15), 0.3), 0.4);
+  }
+
+  body += fbm(x * 0.25, y * 0.25, z * 0.25) * 0.25 - 0.1;
+  return body;
 }
 
-// ── SDF: 球体（シンプル） ──
-function sdfSphere(x, y, z) {
-  return Math.sqrt(x * x + y * y + z * z) - 8 + noise3D(x * 0.3, y * 0.3, z * 0.3) * 2;
+// ── SDF: 球体 ──
+function sdfSphere_shape(x, y, z) {
+  return sdSphere(x, y, z, 8) + fbm(x * 0.2, y * 0.2, z * 0.2) * 2.5;
 }
 
-// ── ボクセル生成 ──
+// ══════════════════════════════════════════════════════════
+// ボクセル生成（表面シェル + レイヤー判定）
+// ══════════════════════════════════════════════════════════
 function generateVoxels(shapeName) {
-  const voxels = [];
   const sdf = shapeName === 'dragon' ? sdfDragon :
-              shapeName === 'phoenix' ? sdfPhoenix : sdfSphere;
-  const range = shapeName === 'sphere' ? 12 : 20;
-  const step = 1.0;
+              shapeName === 'phoenix' ? sdfPhoenix : sdfSphere_shape;
+  const boneSdf = shapeName === 'dragon' ? sdfDragonBone : null;
+  const step = highQuality ? 0.7 : 0.9;
+  const shell = step * 1.3; // shell thickness
 
-  for (let x = -range; x <= range; x += step) {
-    for (let y = -range / 2; y <= range / 2; y += step) {
-      for (let z = -range; z <= range; z += step) {
-        if (sdf(x, y, z) < 0) {
-          voxels.push({ x, y, z });
+  let rangeX, rangeY, rangeZ;
+  if (shapeName === 'dragon') {
+    rangeX = [-24, 22]; rangeY = [-9, 12]; rangeZ = [-19, 19];
+  } else if (shapeName === 'phoenix') {
+    rangeX = [-20, 12]; rangeY = [-6, 8]; rangeZ = [-17, 17];
+  } else {
+    rangeX = [-12, 12]; rangeY = [-12, 12]; rangeZ = [-12, 12];
+  }
+
+  const voxels = [];
+  for (let x = rangeX[0]; x <= rangeX[1]; x += step) {
+    for (let y = rangeY[0]; y <= rangeY[1]; y += step) {
+      for (let z = rangeZ[0]; z <= rangeZ[1]; z += step) {
+        const d = sdf(x, y, z);
+        // Surface shell only: inside but near surface
+        if (d < 0 && d > -shell) {
+          let layer = 2; // skin (default)
+          if (boneSdf) {
+            const bd = boneSdf(x, y, z);
+            if (bd < 0.1) layer = 0;       // bone
+            else if (bd < 1.8) layer = 1;   // muscle
+          }
+          voxels.push({ x, y, z, layer });
         }
       }
     }
@@ -250,61 +522,97 @@ function generateVoxels(shapeName) {
 
 // ── InstancedMesh ──
 let mesh;
-let voxelData = []; // { tx, ty, tz, x, y, z, vx, vy, vz }
+let voxelData = [];
 const dummy = new THREE.Object3D();
 const tempColor = new THREE.Color();
 
 function buildMesh(shapeName) {
   if (mesh) scene.remove(mesh);
+  const loading = document.getElementById('loading');
+  loading.classList.add('show');
 
-  const raw = generateVoxels(shapeName);
-  document.getElementById('voxel-count').textContent = `${raw.length} voxels`;
+  // Async generation to show loading
+  requestAnimationFrame(() => {
+    const raw = generateVoxels(shapeName);
+    document.getElementById('voxel-count').textContent = `${raw.length} voxels`;
 
-  const geo = new THREE.BoxGeometry(0.9, 0.9, 0.9);
-  const mat = new THREE.MeshStandardMaterial({
-    roughness: 0.4, metalness: 0.3,
+    const step = highQuality ? 0.7 : 0.9;
+    const geo = new THREE.BoxGeometry(step * 0.95, step * 0.95, step * 0.95);
+    const mat = new THREE.MeshStandardMaterial({ roughness: 0.35, metalness: 0.3 });
+
+    mesh = new THREE.InstancedMesh(geo, mat, raw.length);
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+
+    const colors = new Float32Array(raw.length * 3);
+    mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
+    mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+
+    voxelData = raw.map((v, i) => ({
+      tx: v.x, ty: v.y, tz: v.z,
+      x: v.x, y: v.y, z: v.z,
+      vx: 0, vy: 0, vz: 0,
+      idx: i,
+      layer: v.layer || 2,
+    }));
+
+    applyColors();
+
+    for (let i = 0; i < voxelData.length; i++) {
+      const d = voxelData[i];
+      dummy.position.set(d.x, d.y, d.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    scene.add(mesh);
+    loading.classList.remove('show');
   });
-
-  mesh = new THREE.InstancedMesh(geo, mat, raw.length);
-  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-
-  // インスタンスカラー
-  const colors = new Float32Array(raw.length * 3);
-  mesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
-  mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
-
-  voxelData = raw.map((v, i) => ({
-    tx: v.x, ty: v.y, tz: v.z, // target
-    x: v.x, y: v.y, z: v.z,   // current
-    vx: 0, vy: 0, vz: 0,       // velocity
-    idx: i,
-  }));
-
-  applyColors();
-
-  // 初期位置設定
-  for (let i = 0; i < voxelData.length; i++) {
-    const d = voxelData[i];
-    dummy.position.set(d.x, d.y, d.z);
-    dummy.updateMatrix();
-    mesh.setMatrixAt(i, dummy.matrix);
-  }
-  mesh.instanceMatrix.needsUpdate = true;
-
-  scene.add(mesh);
 }
 
 function applyColors() {
-  const pal = PALETTES[paletteIdx].colors;
+  const pal = PALETTES[paletteIdx];
+  const skinColors = pal.colors;
+  const boneColor = new THREE.Color(pal.bone);
+  const muscleColor = new THREE.Color(pal.muscle);
+
   for (let i = 0; i < voxelData.length; i++) {
     const d = voxelData[i];
-    const dist = Math.sqrt(d.tx * d.tx + d.ty * d.ty + d.tz * d.tz);
-    const t = (dist / 20 + noise3D(d.tx * 0.2, d.ty * 0.2, d.tz * 0.2) * 0.5) % 1;
-    const idx = Math.floor(t * (pal.length - 1));
-    const frac = t * (pal.length - 1) - idx;
-    const c1 = new THREE.Color(pal[idx]);
-    const c2 = new THREE.Color(pal[Math.min(idx + 1, pal.length - 1)]);
-    tempColor.lerpColors(c1, c2, frac);
+
+    if (d.layer === 0) {
+      // Bone: near-white with palette tint
+      tempColor.copy(boneColor);
+    } else if (d.layer === 1) {
+      // Muscle: deep palette-tinted red
+      tempColor.copy(muscleColor);
+      // Slight variation
+      const v = noise3D(d.tx * 0.5, d.ty * 0.5, d.tz * 0.5) * 0.15;
+      tempColor.r = clamp(tempColor.r + v, 0, 1);
+      tempColor.g = clamp(tempColor.g + v * 0.3, 0, 1);
+      tempColor.b = clamp(tempColor.b + v * 0.3, 0, 1);
+    } else {
+      // Skin: palette gradient based on position + noise
+      const dist = Math.sqrt(d.tx * d.tx + d.ty * d.ty + d.tz * d.tz);
+      const t = (dist / 22 + noise3D(d.tx * 0.15, d.ty * 0.15, d.tz * 0.15) * 0.4) % 1;
+      const idx = Math.floor(t * (skinColors.length - 1));
+      const frac = t * (skinColors.length - 1) - idx;
+      const c1 = new THREE.Color(skinColors[idx]);
+      const c2 = new THREE.Color(skinColors[Math.min(idx + 1, skinColors.length - 1)]);
+      tempColor.lerpColors(c1, c2, frac);
+
+      // Belly lighter, back darker
+      const spineY = Math.sin(d.tx * 0.2) * 1.5;
+      if (d.ty < spineY - 1) {
+        tempColor.r = Math.min(tempColor.r * 1.25, 1);
+        tempColor.g = Math.min(tempColor.g * 1.2, 1);
+        tempColor.b = Math.min(tempColor.b * 1.15, 1);
+      } else if (d.ty > spineY + 1) {
+        tempColor.r *= 0.8;
+        tempColor.g *= 0.75;
+        tempColor.b *= 0.75;
+      }
+    }
+
     mesh.instanceColor.setXYZ(i, tempColor.r, tempColor.g, tempColor.b);
   }
   mesh.instanceColor.needsUpdate = true;
@@ -323,29 +631,23 @@ const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
 
 function explode() {
   for (const d of voxelData) {
-    const angle1 = Math.random() * Math.PI * 2;
-    const angle2 = Math.random() * Math.PI - Math.PI / 2;
-    const force = 8 + Math.random() * 15;
-    d.vx += Math.cos(angle1) * Math.cos(angle2) * force;
-    d.vy += Math.sin(angle2) * force * 0.7 + 3;
-    d.vz += Math.sin(angle1) * Math.cos(angle2) * force;
+    const a1 = Math.random() * Math.PI * 2;
+    const a2 = Math.random() * Math.PI - Math.PI / 2;
+    const f = 8 + Math.random() * 15;
+    d.vx += Math.cos(a1) * Math.cos(a2) * f;
+    d.vy += Math.sin(a2) * f * 0.7 + 3;
+    d.vz += Math.sin(a1) * Math.cos(a2) * f;
   }
 }
 
 function updatePhysics() {
+  if (!mesh) return;
   for (const d of voxelData) {
-    // バネ力（target位置に戻る）
-    const dx = d.tx - d.x;
-    const dy = d.ty - d.y;
-    const dz = d.tz - d.z;
-    d.vx += dx * STIFFNESS;
-    d.vy += dy * STIFFNESS;
-    d.vz += dz * STIFFNESS;
+    d.vx += (d.tx - d.x) * STIFFNESS;
+    d.vy += (d.ty - d.y) * STIFFNESS;
+    d.vz += (d.tz - d.z) * STIFFNESS;
 
-    // マウス斥力
-    const mx = d.x - mouseWorld.x;
-    const my = d.y - mouseWorld.y;
-    const mz = d.z - mouseWorld.z;
+    const mx = d.x - mouseWorld.x, my = d.y - mouseWorld.y, mz = d.z - mouseWorld.z;
     const mDist = Math.sqrt(mx * mx + my * my + mz * mz);
     if (mDist < MOUSE_RADIUS && mDist > 0.01) {
       const force = (1 - mDist / MOUSE_RADIUS) * MOUSE_FORCE;
@@ -354,20 +656,10 @@ function updatePhysics() {
       d.vz += (mz / mDist) * force;
     }
 
-    // 減衰
-    d.vx *= DAMPING;
-    d.vy *= DAMPING;
-    d.vz *= DAMPING;
+    d.vx *= DAMPING; d.vy *= DAMPING; d.vz *= DAMPING;
+    d.x += d.vx; d.y += d.vy; d.z += d.vz;
 
-    // 位置更新
-    d.x += d.vx;
-    d.y += d.vy;
-    d.z += d.vz;
-
-    // 行列更新
     dummy.position.set(d.x, d.y, d.z);
-
-    // 速度に応じた回転
     const speed = Math.sqrt(d.vx * d.vx + d.vy * d.vy + d.vz * d.vz);
     if (speed > 0.1) {
       dummy.rotation.x += d.vx * 0.05;
@@ -376,7 +668,6 @@ function updatePhysics() {
     } else {
       dummy.rotation.set(0, 0, 0);
     }
-
     dummy.updateMatrix();
     mesh.setMatrixAt(d.idx, dummy.matrix);
   }
@@ -395,25 +686,14 @@ function updateMouseWorld(e) {
 
 // ── イベント ──
 window.addEventListener('mousemove', updateMouseWorld);
-
-window.addEventListener('click', e => {
-  if (e.target.closest('#controls')) return;
-  explode();
-});
-
-window.addEventListener('keydown', e => {
-  if (e.code === 'Space') { e.preventDefault(); explode(); }
-});
-
-window.addEventListener('touchstart', e => {
-  if (e.target.closest('#controls')) return;
-  explode();
-});
+window.addEventListener('click', e => { if (!e.target.closest('#controls')) explode(); });
+window.addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); explode(); } });
+window.addEventListener('touchstart', e => { if (!e.target.closest('#controls')) explode(); });
 
 document.getElementById('btn-explode').onclick = explode;
 document.getElementById('btn-palette').onclick = () => {
   paletteIdx = (paletteIdx + 1) % PALETTES.length;
-  applyColors();
+  if (mesh) applyColors();
 };
 document.getElementById('btn-shape').onclick = () => {
   shapeIdx = (shapeIdx + 1) % SHAPES.length;
@@ -422,6 +702,12 @@ document.getElementById('btn-shape').onclick = () => {
 document.getElementById('btn-rotate').onclick = (e) => {
   controls.autoRotate = !controls.autoRotate;
   e.target.style.opacity = controls.autoRotate ? 1 : 0.4;
+};
+document.getElementById('btn-quality').onclick = (e) => {
+  highQuality = !highQuality;
+  e.target.textContent = highQuality ? '📐 標準' : '📐 高精細';
+  e.target.style.opacity = highQuality ? 0.4 : 1;
+  buildMesh(SHAPES[shapeIdx]);
 };
 
 window.addEventListener('resize', () => {
@@ -438,7 +724,6 @@ function animate() {
   renderer.render(scene, camera);
 }
 
-// ── 起動 ──
 buildMesh('dragon');
 animate();
 </script>
